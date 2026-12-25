@@ -8,8 +8,15 @@
  */
 
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import {
+  hashPassword,
+  verifyPassword,
+  createSession,
+  readSession,
+  revokeSession,
+  SECURITY_DEFAULTS
+} from './security.js';
 
 const app = new Hono();
 const VERSION = '2.5.0';
@@ -30,7 +37,7 @@ async function kvDelete(env, key) { await env.BOT_KV.delete(key); }
 function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 }
-function hash(pw) {
+function legacyPasswordHash(pw) {
   let h = 5381;
   for (let i = 0; i < pw.length; i++) h = ((h << 5) + h) ^ pw.charCodeAt(i);
   return 'bp' + (h >>> 0).toString(16);
@@ -52,12 +59,26 @@ async function tgApi(token, method, body = {}) {
 }
 
 async function isAuth(c) {
-  const t = getCookie(c, 'bp_session') || c.req.header('X-Panel-Token');
-  if (!t) return false;
-  return !!(await kvGet(c.env, `session:${t}`));
+  const token = getCookie(c, SECURITY_DEFAULTS.cookieName);
+  if (!token) return false;
+  const session = await readSession(c.env, token);
+  if (!session) return false;
+  c.set('panelSession', session);
+  return true;
 }
 async function requireAuth(c, next) {
-  if (!(await isAuth(c))) return c.json({ error: 'Unauthorized', message: 'لطفاً وارد شوید' }, 401);
+  if (!(await isAuth(c))) {
+    return c.json({ error: 'Unauthorized', message: 'لطفاً وارد شوید' }, 401);
+  }
+  const session = c.get('panelSession');
+  const path = new URL(c.req.url).pathname;
+  if (session?.mustChangePassword && !['/api/me', '/api/change-password'].includes(path)) {
+    return c.json({
+      error: 'Password change required',
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      message: 'برای ادامه، ابتدا رمز عبور را به یک رمز حداقل ۱۲ کاراکتری تغییر دهید.'
+    }, 403);
+  }
   await next();
 }
 
@@ -98,7 +119,17 @@ const DEFAULT_MENUS = [{
 }];
 
 // ─────────────────────── Middleware ───────────────────────
-app.use('*', cors({ origin: '*', allowMethods: ['GET','POST','PUT','DELETE','OPTIONS'], allowHeaders: ['Content-Type','X-Panel-Token','Authorization'] }));
+// Mutating API requests must originate from this exact Worker origin.
+app.use('/api/*', async (c, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.req.method)) {
+    const origin = c.req.header('Origin');
+    const expectedOrigin = new URL(c.req.url).origin;
+    if (!origin || origin !== expectedOrigin) {
+      return c.json({ error: 'Forbidden', message: 'درخواست مبدأ معتبر ندارد.' }, 403);
+    }
+  }
+  await next();
+});
 
 // ─────────────────────── Static / Panel ───────────────────────
 app.get('/', (c) => c.html(panelHtml(c.env)));
@@ -108,25 +139,76 @@ app.get('/portal', (c) => c.html(miniAppHtml()));
 // ─────────────────────── Auth ───────────────────────
 app.post('/api/login', async (c) => {
   const { password = '' } = await c.req.json().catch(() => ({}));
-  const envPass = c.env.ADMIN_PASSWORD || 'botpanel123';
-  const stored = await kvGet(c.env, 'admin:password_hash');
-  const ok = stored ? stored === hash(password) : password === envPass;
+  if (typeof password !== 'string' || !password) {
+    return c.json({ error: 'رمز عبور الزامی است' }, 400);
+  }
+
+  let stored;
+  try {
+    stored = await c.env.BOT_KV.get('admin:password_hash', 'json');
+  } catch {
+    return c.json({ error: 'ذخیره‌ساز در دسترس نیست؛ ورود انجام نشد.' }, 503);
+  }
+
+  let ok = false;
+  let mustChangePassword = false;
+
+  if (typeof stored === 'string' && stored.startsWith('pbkdf2-sha256$')) {
+    ok = await verifyPassword(password, stored);
+  } else if (typeof stored === 'string' && stored.startsWith('bp')) {
+    // One-time compatibility path for the legacy, non-cryptographic hash.
+    ok = stored === legacyPasswordHash(password);
+    if (ok && password.length >= 12) {
+      await kvPut(c.env, 'admin:password_hash', await hashPassword(password));
+    } else if (ok) {
+      mustChangePassword = true;
+    }
+  } else if (stored == null) {
+    const envPass = c.env.ADMIN_PASSWORD;
+    if (!envPass) {
+      return c.json({
+        error: 'ADMIN_PASSWORD تنظیم نشده است.',
+        code: 'ADMIN_PASSWORD_NOT_CONFIGURED'
+      }, 503);
+    }
+    if (envPass.length < 12) {
+      return c.json({
+        error: 'رمز مدیر باید حداقل ۱۲ کاراکتر باشد. Secret را اصلاح کنید.',
+        code: 'ADMIN_PASSWORD_TOO_WEAK'
+      }, 503);
+    }
+    ok = password === envPass;
+    if (ok) await kvPut(c.env, 'admin:password_hash', await hashPassword(password));
+  }
+
   if (!ok) return c.json({ error: 'رمز عبور اشتباه است' }, 401);
 
-  const token = uid() + uid();
-  await kvPut(c.env, `session:${token}`, { at: now(), ip: c.req.header('CF-Connecting-IP') }, 86400);
-  setCookie(c, 'bp_session', token, { httpOnly: true, secure: true, sameSite: 'Lax', maxAge: 86400, path: '/' });
-  return c.json({ success: true, token, version: VERSION });
+  const session = await createSession(c.env, {
+    userAgent: c.req.header('User-Agent') || '',
+    mustChangePassword
+  });
+  setCookie(c, SECURITY_DEFAULTS.cookieName, session.token, {
+    ...SECURITY_DEFAULTS.cookieOptions,
+    maxAge: session.expiresIn
+  });
+  return c.json({ success: true, version: VERSION, mustChangePassword });
 });
 
 app.post('/api/logout', async (c) => {
-  const t = getCookie(c, 'bp_session');
-  if (t) await kvDelete(c.env, `session:${t}`);
-  deleteCookie(c, 'bp_session');
+  const token = getCookie(c, SECURITY_DEFAULTS.cookieName);
+  if (token) await revokeSession(c.env, token);
+  deleteCookie(c, SECURITY_DEFAULTS.cookieName, {
+    ...SECURITY_DEFAULTS.cookieOptions,
+    maxAge: 0
+  });
   return c.json({ success: true });
 });
 
-app.get('/api/me', requireAuth, (c) => c.json({ authenticated: true, version: VERSION }));
+app.get('/api/me', requireAuth, (c) => c.json({
+  authenticated: true,
+  version: VERSION,
+  mustChangePassword: !!c.get('panelSession')?.mustChangePassword
+}));
 
 // ─────────────────────── Settings ───────────────────────
 app.get('/api/settings', requireAuth, async (c) => {
@@ -142,13 +224,39 @@ app.post('/api/settings', requireAuth, async (c) => {
 });
 
 app.post('/api/change-password', requireAuth, async (c) => {
-  const { current, newPassword } = await c.req.json();
-  const envPass = c.env.ADMIN_PASSWORD || 'botpanel123';
-  const stored = await kvGet(c.env, 'admin:password_hash');
-  const ok = stored ? stored === hash(current) : current === envPass;
+  const { current, newPassword } = await c.req.json().catch(() => ({}));
+  if (typeof newPassword !== 'string' || newPassword.length < 12) {
+    return c.json({ error: 'رمز جدید باید حداقل ۱۲ کاراکتر باشد.' }, 400);
+  }
+
+  let stored;
+  try {
+    stored = await c.env.BOT_KV.get('admin:password_hash', 'json');
+  } catch {
+    return c.json({ error: 'ذخیره‌ساز در دسترس نیست؛ رمز تغییر نکرد.' }, 503);
+  }
+
+  let ok = false;
+  if (typeof stored === 'string' && stored.startsWith('pbkdf2-sha256$')) {
+    ok = await verifyPassword(current, stored);
+  } else if (typeof stored === 'string' && stored.startsWith('bp')) {
+    ok = stored === legacyPasswordHash(current);
+  } else if (stored == null && typeof c.env.ADMIN_PASSWORD === 'string') {
+    ok = current === c.env.ADMIN_PASSWORD;
+  }
   if (!ok) return c.json({ error: 'رمز فعلی اشتباه است' }, 400);
-  if (!newPassword || newPassword.length < 6) return c.json({ error: 'رمز جدید حداقل ۶ کاراکتر' }, 400);
-  await kvPut(c.env, 'admin:password_hash', hash(newPassword));
+
+  await kvPut(c.env, 'admin:password_hash', await hashPassword(newPassword));
+  const oldToken = getCookie(c, SECURITY_DEFAULTS.cookieName);
+  if (oldToken) await revokeSession(c.env, oldToken);
+  const session = await createSession(c.env, {
+    userAgent: c.req.header('User-Agent') || '',
+    mustChangePassword: false
+  });
+  setCookie(c, SECURITY_DEFAULTS.cookieName, session.token, {
+    ...SECURITY_DEFAULTS.cookieOptions,
+    maxAge: session.expiresIn
+  });
   return c.json({ success: true, message: 'رمز با موفقیت تغییر کرد' });
 });
 
@@ -959,28 +1067,43 @@ body{font-family:'Vazirmatn',system-ui,sans-serif}
 
 <script>
 const $ = s => document.querySelector(s);
-const $$ = s => document.querySelectorAll(s);
-let token = localStorage.getItem('bp_token') || '';
+const $ = s => document.querySelectorAll(s);
 
 async function api(path, opts = {}) {
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
-  if (token) headers['X-Panel-Token'] = token;
-  const res = await fetch('/api' + path, { ...opts, headers });
+  const res = await fetch('/api' + path, {
+    credentials: 'same-origin',
+    ...opts,
+    headers
+  });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) { localStorage.removeItem('bp_token'); location.reload(); }
+  if (res.status === 401 && path !== '/login') location.reload();
   return { ok: res.ok, status: res.status, data };
 }
 
 $('#login-btn').onclick = async () => {
-  const { ok, data } = await api('/login', { method: 'POST', body: JSON.stringify({ password: $('#password').value }) });
-  if (ok) { token = data.token; localStorage.setItem('bp_token', token); showDash(); }
-  else { $('#login-error').textContent = data.error || 'خطا'; $('#login-error').classList.remove('hidden'); }
+  const { ok, data } = await api('/login', {
+    method: 'POST',
+    body: JSON.stringify({ password: $('#password').value })
+  });
+  if (ok) {
+    $('#password').value = '';
+    showDash(data.mustChangePassword);
+  } else {
+    $('#login-error').textContent = data.error || 'خطا';
+    $('#login-error').classList.remove('hidden');
+  }
 };
 $('#password').onkeydown = e => { if (e.key === 'Enter') $('#login-btn').click(); };
 
-function showDash() {
+function showDash(mustChangePassword = false) {
   $('#login-view').classList.add('hidden');
   $('#dashboard-view').classList.remove('hidden');
+  if (mustChangePassword) {
+    document.querySelector('[data-tab="bot"]').click();
+    alert('برای ادامه کار، ابتدا رمز مدیر را به حداقل ۱۲ کاراکتر تغییر دهید.');
+    return;
+  }
   loadOverview(); checkBot();
 }
 
@@ -995,7 +1118,10 @@ $$('.tab-btn').forEach(btn => {
   };
 });
 
-$('#logout-btn').onclick = async () => { await api('/logout', { method: 'POST' }); localStorage.removeItem('bp_token'); location.reload(); };
+$('#logout-btn').onclick = async () => {
+  await api('/logout', { method: 'POST' });
+  location.reload();
+};
 
 async function loadOverview() {
   const { data } = await api('/stats');
@@ -1193,7 +1319,9 @@ $('#do-restore').onclick = async () => {
   } catch { alert('JSON نامعتبر'); }
 };
 
-if (token) api('/me').then(({ ok }) => { if (ok) showDash(); else localStorage.removeItem('bp_token'); });
+api('/me').then(({ ok, data }) => {
+  if (ok) showDash(!!data.mustChangePassword);
+});
 </script>
 </body>
 </html>`;
