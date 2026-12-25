@@ -1,0 +1,30 @@
+name = "botpanel-pro"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# KV for storing settings, users, products, menus, etc.
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "REPLACE_WITH_YOUR_KV_ID"
+preview_id = "REPLACE_WITH_YOUR_PREVIEW_KV_ID"
+
+# Optional: Uncomment if you want Durable Objects later
+# [[durable_objects.bindings]]
+# name = "BOT_DO"
+# class_name = "BotCoordinator"
+
+# Cron for scheduled tasks (broadcast queue, renewals, etc.)
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+# Non-secret defaults (override in dashboard if needed)
+DEFAULT_LANG = "fa"
+PANEL_TITLE = "BotPanel Pro"
+
+# Secrets (set with: wrangler secret put ...)
+# BOT_TOKEN
+# ADMIN_PASSWORD
+# WEBHOOK_SECRET
+# ADMIN_IDS   (comma separated telegram user ids)

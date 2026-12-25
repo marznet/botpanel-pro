@@ -1,0 +1,29 @@
+{
+  "name": "botpanel-pro",
+  "version": "1.0.0",
+  "description": "پنل مدیریت پیشرفته ربات تلگرام روی Cloudflare Workers — فارسی/انگلیسی با فروشگاه، آمار، مینی‌اپ و امکانات بیشتر",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail"
+  },
+  "dependencies": {
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "wrangler": "^3.90.0"
+  },
+  "keywords": [
+    "telegram",
+    "bot",
+    "cloudflare-workers",
+    "admin-panel",
+    "persian",
+    "rtl",
+    "shop"
+  ],
+  "author": "BotPanel Pro",
+  "license": "MIT"
+}
