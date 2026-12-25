@@ -6,7 +6,7 @@ compatibility_flags = ["nodejs_compat"]
 # KV for storing settings, users, products, menus, etc.
 [[kv_namespaces]]
 binding = "BOT_KV"
-id = "f860a630153347bc9628d36e1487815e"
+id = "REPLACE_WITH_YOUR_KV_ID"
 preview_id = "REPLACE_WITH_YOUR_PREVIEW_KV_ID"
 
 # Optional: Uncomment if you want Durable Objects later

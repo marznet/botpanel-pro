@@ -1,6 +1,6 @@
 /**
  * ╔══════════════════════════════════════════════════════════════╗
- * ║  BotPanel Pro v2.1 — Advanced Telegram Bot Admin Panel      ║
+ * ║  BotPanel Pro v2.5 - Config Sales — Advanced Telegram Bot Admin Panel      ║
  * ║  Single-file • Cloudflare Workers + KV • RTL Persian/EN     ║
  * ║  Features: Shop, Wallet, Discounts, Force-Join, Admin cmds, ║
  * ║  Broadcast queue, Stats, Mini-App, Backup, Menus, Orders...  ║
@@ -12,7 +12,7 @@ import { cors } from 'hono/cors';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 
 const app = new Hono();
-const VERSION = '2.1.0';
+const VERSION = '2.5.0';
 
 // ─────────────────────── Helpers ───────────────────────
 async function kvGet(env, key, fallback = null) {
@@ -68,19 +68,21 @@ function isAdmin(env, userId) {
 
 // ─────────────────────── Defaults ───────────────────────
 const DEFAULT_SETTINGS = {
-  botName: 'ربات من',
+  botName: 'فروشگاه کانفیگ',
   botUsername: '',
-  startMessage: 'سلام! به ربات خوش آمدید 👋\nاز دکمه‌های زیر استفاده کنید.',
-  helpMessage: '📖 راهنما\n/start شروع\n/help راهنما\n/id شناسه من\n/wallet کیف پول\n/shop فروشگاه',
+  startMessage: 'سلام! به فروشگاه کانفیگ خوش آمدید 👋\nاز منوی زیر سرویس بخرید یا اشتراک‌هایتان را مدیریت کنید.',
+  helpMessage: '📖 راهنما\n/start شروع\n/shop خرید سرویس\n/mysubs اشتراک‌های من\n/wallet کیف پول\n/ticket پشتیبانی\n/ref دعوت دوستان\n/id شناسه',
   lang: 'fa',
   forceJoin: false,
-  forceJoinChannels: [],       // [{id, username, title}]
+  forceJoinChannels: [],
   maintenance: false,
-  maintenanceMessage: '🛠 ربات در حال بروزرسانی است. کمی بعد مراجعه کنید.',
+  maintenanceMessage: '🛠 ربات در حال بروزرسانی است.',
   currency: 'تومان',
   supportUsername: '',
-  welcomeBonus: 0,             // اعتبار هدیه عضویت
+  welcomeBonus: 0,
   orderNotifyAdmin: true,
+  referralPercent: 10,
+  ticketEnabled: true,
   updatedAt: null
 };
 
