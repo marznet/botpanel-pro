@@ -112,7 +112,8 @@ export async function createSession(env, metadata = {}) {
     JSON.stringify({
       createdAt: Date.now(),
       lastSeenAt: Date.now(),
-      userAgent: String(metadata.userAgent || "").slice(0, 300)
+      userAgent: String(metadata.userAgent || "").slice(0, 300),
+      mustChangePassword: metadata.mustChangePassword === true
     }),
     { expirationTtl: SESSION_TTL_SECONDS }
   );
