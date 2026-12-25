@@ -4,7 +4,10 @@ import {
   hashPassword,
   verifyPassword,
   createSessionToken,
-  sessionStorageKey
+  sessionStorageKey,
+  createSession,
+  readSession,
+  revokeSession
 } from "../src/security.js";
 
 test("password hash verifies the original password", async () => {
@@ -32,4 +35,26 @@ test("session tokens are random-looking and accepted as KV keys", () => {
 test("malformed hashes and session tokens are rejected", async () => {
   assert.equal(await verifyPassword("anything", "legacy-hash"), false);
   assert.throws(() => sessionStorageKey("bad token"));
+});
+
+test("sessions persist forced password change state and can be revoked", async () => {
+  const values = new Map();
+  const env = {
+    BOT_KV: {
+      async put(key, value) { values.set(key, value); },
+      async get(key) { return values.get(key) ?? null; },
+      async delete(key) { values.delete(key); }
+    }
+  };
+
+  const created = await createSession(env, {
+    userAgent: "security-test",
+    mustChangePassword: true
+  });
+  const session = await readSession(env, created.token);
+  assert.equal(session.mustChangePassword, true);
+  assert.equal(session.userAgent, "security-test");
+
+  await revokeSession(env, created.token);
+  assert.equal(await readSession(env, created.token), null);
 });
